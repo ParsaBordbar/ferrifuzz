@@ -6,9 +6,9 @@ metric in ferrifuzz.metrics.
 """
 
 import math
-import ferrifuzz as ff
+
 from ferrifuzz.fts import FuzzyTimeSeries
-from ferrifuzz.metrics import rmse, mae, mape, score
+from ferrifuzz.metrics import mae, mape, rmse, score
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Synthetic dataset — a noisy sine wave
@@ -17,6 +17,7 @@ from ferrifuzz.metrics import rmse, mae, mape, score
 N = 60
 series = [50 + 30 * math.sin(2 * math.pi * i / 20) + (i % 7) * 0.5 for i in range(N)]
 train, test = series[:48], series[48:]
+print(f"Test observations: {[round(v, 2) for v in test]}")
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. First-Order FTS (order=1, default)
@@ -28,11 +29,10 @@ fofts.fit(train)
 
 print(fofts.summary())
 
-# One-step-ahead forecasts over the test split
-y_pred_fo = fofts.forecast(test)
-y_true    = test[fofts.order:]
-print(f"\nTest ground truth : {[round(v, 2) for v in y_true]}")
-print(f"FOFTS predictions : {[round(v, 2) for v in y_pred_fo]}")
+# To predict the first test value, each model needs its last `order` training values.
+# For each later prediction, the model uses the most recent observations.
+y_pred_fo = fofts.forecast(train[-fofts.order :] + test)
+print(f"FOFTS predictions: {[round(v, 2) for v in y_pred_fo]}")
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. High-Order FTS (order=3)
@@ -44,10 +44,8 @@ hofts.fit(train)
 
 print(hofts.summary())
 
-y_pred_ho = hofts.forecast(test)
-y_true_ho = test[hofts.order:]
-print(f"\nTest ground truth : {[round(v, 2) for v in y_true_ho]}")
-print(f"HOFTS predictions : {[round(v, 2) for v in y_pred_ho]}")
+y_pred_ho = hofts.forecast(train[-hofts.order :] + test)
+print(f"HOFTS predictions: {[round(v, 2) for v in y_pred_ho]}")
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 3. Multi-step ahead forecasting
@@ -86,21 +84,18 @@ for flrg in list(fofts.get_flrgs())[:5]:
 
 print("\n=== Metrics ===")
 
+assert len(y_pred_fo) == len(y_pred_ho) == len(test)
+
 # Individual metric functions
-print(f"RMSE  : {rmse(y_true, y_pred_fo):.4f}")
-print(f"MAE   : {mae(y_true, y_pred_fo):.4f}")
-print(f"MAPE  : {mape(y_true, y_pred_fo):.2f}%")
+print(f"RMSE  : {rmse(test, y_pred_fo):.4f}")
+print(f"MAE   : {mae(test, y_pred_fo):.4f}")
+print(f"MAPE  : {mape(test, y_pred_fo):.2f}%")
 
 # Convenience wrapper — all three at once
-report = score(y_true, y_pred_fo)
+report = score(test, y_pred_fo)
 print(f"\nscore() report: {report}")
 
-# Compare FOFTS vs HOFTS (where test lengths match)
-min_len = min(len(y_pred_fo), len(y_pred_ho))
-print("\n=== FOFTS vs HOFTS comparison ===")
-for label, preds, truth in [
-    ("FOFTS", y_pred_fo[:min_len], y_true[:min_len]),
-    ("HOFTS", y_pred_ho[:min_len], y_true_ho[:min_len]),
-]:
-    s = score(truth, preds)
+print(f"\n=== FOFTS vs HOFTS on all {len(test)} test observations ===")
+for label, preds in [("FOFTS", y_pred_fo), ("HOFTS", y_pred_ho)]:
+    s = score(test, preds)
     print(f"  {label}  RMSE={s['rmse']:.3f}  MAE={s['mae']:.3f}  MAPE={s['mape']:.2f}%")
