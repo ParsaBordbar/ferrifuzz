@@ -1,4 +1,5 @@
 import math
+from collections.abc import Sequence
 
 import pytest
 
@@ -54,3 +55,52 @@ def test_metrics():
     assert metrics.mape(t, p) == pytest.approx(100 * 1.0 / 3)
     assert set(metrics.score(t, p)) == {"rmse", "mae", "mape"}
     assert math.isnan(metrics.rmse([], []))
+
+
+def _assert_constant_error(
+    actual: Sequence[float], predicted: Sequence[float], error: float, percentage: float
+) -> None:
+    assert metrics.rmse(actual, predicted) == pytest.approx(error)
+    assert metrics.mae(actual, predicted) == pytest.approx(error)
+    assert metrics.mape(actual, predicted) == pytest.approx(percentage)
+    assert metrics.score(actual, predicted) == pytest.approx({"rmse": error, "mae": error, "mape": percentage})
+
+
+@pytest.mark.parametrize("dtype", [int, float])
+def test_metrics_with_python_numbers(dtype: type[float]) -> None:
+    _assert_constant_error([dtype(6000)], [dtype(6256)], 256, 100 * 256 / 6000)
+
+
+@pytest.mark.parametrize("dtype", ["int16", "uint16", "float64"])
+def test_metrics_with_numpy_arrays(dtype: str) -> None:
+    np = pytest.importorskip("numpy")
+    actual = np.array([6000], dtype=dtype)
+    predicted = np.array([6256], dtype=dtype)
+    _assert_constant_error(actual, predicted, 256, 100 * 256 / 6000)
+
+
+def test_metrics_with_mixed_integer_inputs() -> None:
+    np = pytest.importorskip("numpy")
+    _assert_constant_error([6000], np.array([6256], dtype=np.uint16), 256, 100 * 256 / 6000)
+
+
+def test_metrics_accumulate_without_integer_overflow() -> None:
+    np = pytest.importorskip("numpy")
+    # Each squared error fits in int16, but their sum exceeds 32767.
+    actual = np.full(400, 6000, dtype=np.int16)
+    predicted = np.full(400, 5900, dtype=np.int16)
+    _assert_constant_error(actual, predicted, 100, 100 / 60)
+
+
+def test_metrics_preserve_small_differences_between_large_integers() -> None:
+    assert metrics.score([2**53], [2**53 + 1]) == {"rmse": 1, "mae": 1, "mape": 100 / 2**53}
+
+
+def test_metrics_use_only_paired_values() -> None:
+    _assert_constant_error([2, 100], [1], 1, 50)
+    assert all(math.isnan(value) for value in metrics.score([], []).values())
+
+
+def test_mape_skips_zero_targets() -> None:
+    assert metrics.mape([0, 2], [5, 1]) == 50
+    assert math.isnan(metrics.mape([0], [5]))
