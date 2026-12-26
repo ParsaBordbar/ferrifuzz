@@ -47,6 +47,49 @@ def test_universe_evaluate_and_validation():
         FuzzyTimeSeries(partitioner="cmeans")
 
 
+def _fitted_model(shape: str = "triangle") -> FuzzyTimeSeries:
+    return FuzzyTimeSeries(3, mf_type=shape, universe=(0, 10)).fit([0, 5, 10, 0])
+
+
+@pytest.mark.parametrize("shape", ["triangle", "gaussian"])
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_nonfinite_observations(shape: str, bad: float) -> None:
+    model = _fitted_model(shape)
+
+    with pytest.raises(ValueError, match=r"history\[0\]"):
+        model.predict([bad])
+    with pytest.raises(ValueError, match=r"series\[0\]"):
+        model.forecast([bad, 5])
+    with pytest.raises(ValueError, match=r"series\[0\]"):
+        model.evaluate([bad, 5])
+
+
+def test_validation_checks_the_whole_input() -> None:
+    model = _fitted_model()
+
+    with pytest.raises(ValueError, match=r"history\[1\]"):
+        model.predict([0, math.nan, math.inf, 5])
+    with pytest.raises(ValueError, match=r"history\[0\]"):
+        model.predict([math.inf], steps=0)
+    with pytest.raises(ValueError, match=r"series\[1\]"):
+        model.evaluate([0, math.nan])
+
+    assert model.predict([0], steps=0) == []
+    for series in ([], [0]):
+        assert model.forecast(series) == []
+        assert all(math.isnan(value) for value in model.evaluate(series).values())
+
+
+def test_failed_refit_preserves_predictions() -> None:
+    model = _fitted_model()
+    with pytest.raises(ValueError, match=r"series\[1\]"):
+        model.fit([5, math.inf, 0])
+
+    assert model.predict([0]) == [5]
+    assert model.predict([-100]) == [5]
+    assert model.predict([100]) == [0]
+
+
 def test_metrics():
     t, p = [1.0, 2.0, 4.0], [1.0, 3.0, 2.0]
     assert metrics.rmse(t, p) == pytest.approx(math.sqrt(5 / 3))

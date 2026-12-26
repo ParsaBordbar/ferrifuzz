@@ -82,8 +82,22 @@ pub fn equal_width_partitions(
         .collect())
 }
 
+fn check_finite(values: &[f64], name: &str) -> Result<()> {
+    for (i, value) in values.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "{name}[{i}] is {value}. Remove or fill missing values first."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Chen's fuzzy time series: partition the universe, fuzzify each value to its
 /// best-matching partition, learn FLRGs, and forecast by averaging consequent centers.
+///
+/// All observations must be finite. Training, prediction, forecasting and evaluation
+/// return [`Error::InvalidInput`] with the zero-based index of the first NaN or infinity.
 #[derive(Clone, Debug)]
 pub struct FuzzyTimeSeries {
     n_partitions: usize,
@@ -149,12 +163,7 @@ impl FuzzyTimeSeries {
                 self.order
             )));
         }
-        if let Some(i) = series.iter().position(|x| !x.is_finite()) {
-            return Err(Error::InvalidInput(format!(
-                "series[{}] is {}; remove or fill missing values before fit()",
-                i, series[i]
-            )));
-        }
+        check_finite(series, "series")?;
         self.universe = match self.fixed_universe {
             Some((lo, hi)) if lo < hi => (lo, hi),
             Some((lo, hi)) => {
@@ -207,6 +216,7 @@ impl FuzzyTimeSeries {
                 self.order
             )));
         }
+        check_finite(history, "history")?;
         let mut fuzz = self.fuzzify_series(history);
         let mut out = Vec::with_capacity(steps);
         for _ in 0..steps {
@@ -220,6 +230,7 @@ impl FuzzyTimeSeries {
     /// One-step-ahead forecasts over `series`, aligned with `series[order..]`.
     pub fn forecast(&self, series: &[f64]) -> Result<Vec<f64>> {
         self.check_fitted()?;
+        check_finite(series, "series")?;
         let fuzz = self.fuzzify_series(series);
         Ok(fuzz
             .windows(self.order)
@@ -228,8 +239,9 @@ impl FuzzyTimeSeries {
             .collect())
     }
 
-    /// Index of the partition with the highest membership at `x` (first on ties); a
-    /// value outside every partition maps to the partition with the nearest center.
+    /// Return the index of the partition with the highest membership at `x` (first on ties).
+    /// The caller must supply a finite value. Values outside every partition map to the
+    /// partition with the nearest center.
     pub fn fuzzify(&self, x: f64) -> usize {
         let mut best = (0, 0.0);
         for (i, p) in self.partitions.iter().enumerate() {
@@ -422,6 +434,67 @@ mod tests {
             .with_universe(2.0, 1.0)
             .fit(&series)
             .is_err());
+    }
+
+    fn fitted_model(shape: PartitionShape) -> FuzzyTimeSeries {
+        let mut model = FuzzyTimeSeries::new(3, 1)
+            .unwrap()
+            .with_shape(shape)
+            .with_universe(0.0, 10.0);
+        model.fit(&[0.0, 5.0, 10.0, 0.0]).unwrap();
+        model
+    }
+
+    #[test]
+    fn rejects_nonfinite_observations() {
+        for shape in [PartitionShape::Triangle, PartitionShape::Gaussian] {
+            let model = fitted_model(shape);
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_invalid(model.predict(&[bad], 1).unwrap_err(), "history[0]");
+                assert_invalid(model.forecast(&[bad, 5.0]).unwrap_err(), "series[0]");
+                assert_invalid(model.evaluate(&[bad, 5.0]).unwrap_err(), "series[0]");
+            }
+        }
+    }
+
+    fn assert_invalid(error: Error, location: &str) {
+        assert!(
+            matches!(error, Error::InvalidInput(ref msg) if msg.contains(location)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn validation_checks_the_whole_input() {
+        let model = fitted_model(PartitionShape::Triangle);
+
+        let history = [0.0, f64::NAN, f64::INFINITY, 5.0];
+        assert_invalid(model.predict(&history, 1).unwrap_err(), "history[1]");
+        assert_invalid(
+            model.predict(&[f64::INFINITY], 0).unwrap_err(),
+            "history[0]",
+        );
+        assert_invalid(model.evaluate(&[0.0, f64::NAN]).unwrap_err(), "series[1]");
+
+        assert!(model.predict(&[0.0], 0).unwrap().is_empty());
+        for series in [&[][..], &[0.0]] {
+            assert!(model.forecast(series).unwrap().is_empty());
+            let scores = model.evaluate(series).unwrap();
+            assert!(scores.rmse.is_nan() && scores.mae.is_nan() && scores.mape.is_nan());
+        }
+    }
+
+    #[test]
+    fn failed_refit_preserves_predictions() {
+        let mut model = fitted_model(PartitionShape::Triangle);
+        assert_invalid(
+            model.fit(&[5.0, f64::INFINITY, 0.0]).unwrap_err(),
+            "series[1]",
+        );
+
+        assert_eq!(model.predict(&[0.0], 1).unwrap(), [5.0]);
+        assert_eq!(model.predict(&[-100.0], 1).unwrap(), [5.0]);
+        assert_eq!(model.predict(&[100.0], 1).unwrap(), [0.0]);
     }
 
     #[test]
