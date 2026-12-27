@@ -1334,7 +1334,12 @@ impl FuzzySystem {
             num += x * mid;
             den += mid;
         }
-        (den > 0.0).then(|| num / den)
+
+        if den > 0.0 {
+            Some(num / den)
+        } else {
+            None
+        }
     }
 }
 
