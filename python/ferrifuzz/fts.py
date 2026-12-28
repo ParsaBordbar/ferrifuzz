@@ -22,6 +22,12 @@ _SHAPES = ("triangle", "gaussian")
 _PARTITIONERS = ("equal_width",)
 
 
+def _check_finite(values: Sequence[float], name: str) -> None:
+    for i, value in enumerate(values):
+        if not math.isfinite(value):
+            raise ValueError(f"{name}[{i}] is {value}. Remove or fill missing values first.")
+
+
 class Partition:
     """A single fuzzy linguistic term in the FTS universe."""
 
@@ -115,7 +121,8 @@ class FuzzyTimeSeries:
     universe : (lo, hi), optional
         Partition exactly this range, e.g. ``(13000, 20000)`` for Chen's enrollment example.
 
-    Values outside the universe are mapped to the nearest partition.
+    All observations must be finite. A ``ValueError`` identifies the first NaN or infinity
+    by its zero-based index. Finite values outside the universe map to the nearest partition.
     """
 
     def __init__(
@@ -161,9 +168,7 @@ class FuzzyTimeSeries:
                 f"series length ({len(series)}) must be > order ({self.order})"
             )
 
-        for i, x in enumerate(series):
-            if not math.isfinite(x):
-                raise ValueError(f"series[{i}] is {x}; remove or fill missing values before fit()")
+        _check_finite(series, "series")
         if self.universe is not None:
             self._lo, self._hi = float(self.universe[0]), float(self.universe[1])
         else:
@@ -202,7 +207,9 @@ class FuzzyTimeSeries:
                 f"history must contain at least order={self.order} values"
             )
 
-        fuzz_hist = self._fuzzify_series(list(history))
+        history = list(history)
+        _check_finite(history, "history")
+        fuzz_hist = self._fuzzify_series(history)
         predictions: List[float] = []
 
         for _ in range(steps):
@@ -216,6 +223,7 @@ class FuzzyTimeSeries:
         """One-step-ahead forecasts over a series, aligned to ``series[order:]``."""
         self._check_fitted()
         series = list(series)
+        _check_finite(series, "series")
         fuzz = self._fuzzify_series(series)
         return [
             self._forecast_one(fuzz[t - self.order : t])
