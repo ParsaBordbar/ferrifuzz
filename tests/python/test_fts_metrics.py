@@ -26,6 +26,48 @@ def test_high_order_and_errors():
         FuzzyTimeSeries(n_partitions=1)
 
 
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        ([0, 5, 10], 0),     # A full-order rule is available.
+        ([5, 5, 10], 0),     # Order two wins over the order-one forecast of 2.5.
+        ([5, 5, 0], 7.5),    # Only the order-one rule matches.
+        ([0, 5, 15], 15),    # Unseen at every order, so use the last center.
+    ],
+)
+def test_lower_order_fallback(history, expected):
+    model = FuzzyTimeSeries(
+        n_partitions=4, order=3, universe=(0, 15), fallback="lower_order"
+    ).fit([0, 5, 10, 0, 10, 5])
+    assert model.predict(history) == [expected]
+    assert model.forecast(history + [0]) == [expected]
+    assert all(len(group.antecedent) == 3 for group in model.get_flrgs())
+
+
+def test_full_order_takes_precedence():
+    model = FuzzyTimeSeries(
+        n_partitions=3, order=3, universe=(0, 10), fallback="lower_order"
+    ).fit([0, 5, 10, 0, 5, 5, 10, 5])
+    assert model.predict([0, 5, 10]) == [0]
+    assert model.predict([10, 5, 10]) == [2.5]
+
+
+def test_fallback_default_and_refit():
+    training = [0, 5, 10, 0, 10, 5]
+    history = [5, 5, 10]
+    default = FuzzyTimeSeries(n_partitions=4, order=3, universe=(0, 15))
+    assert default.fit(training).predict(history) == [10]
+
+    backoff = FuzzyTimeSeries(
+        n_partitions=4, order=3, universe=(0, 15), fallback="lower_order"
+    ).fit(training)
+    assert backoff.predict(history) == [0]
+    assert backoff.fit([0, 0, 0, 0]).predict(history) == [10]
+
+    with pytest.raises(ValueError, match="fallback"):
+        FuzzyTimeSeries(fallback="unknown")
+
+
 def test_values_outside_universe_use_nearest_partition():
     data = [13055, 13563, 13867, 14696, 15460, 15311, 15603, 15861, 16807, 16919, 16388,
             15433, 15497, 15145, 15163, 15984, 16859, 18150, 18970, 19328, 19337, 18876]

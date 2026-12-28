@@ -114,6 +114,10 @@ class FuzzyTimeSeries:
         Ignored when ``universe`` is given.
     universe : (lo, hi), optional
         Partition exactly this range, e.g. ``(13000, 20000)`` for Chen's enrollment example.
+    fallback : {"last_partition", "lower_order"}
+        Missing-rule strategy. The default, ``"last_partition"``, returns the center
+        of the last observed partition. With ``"lower_order"``, try learned rules
+        for shorter suffixes of the antecedent first, longest suffix first.
 
     Values outside the universe are mapped to the nearest partition.
     """
@@ -126,6 +130,8 @@ class FuzzyTimeSeries:
         partitioner: str = "equal_width",
         margin: float = 0.1,
         universe: Optional[Tuple[float, float]] = None,
+        *,
+        fallback: str = "last_partition",
     ) -> None:
         if n_partitions < 2:
             raise ValueError("n_partitions must be ≥ 2")
@@ -140,15 +146,20 @@ class FuzzyTimeSeries:
         if universe is not None and not universe[0] < universe[1]:
             raise ValueError(f"universe needs lo < hi, got {universe}")
 
+        if fallback not in ("last_partition", "lower_order"):
+            raise ValueError(f"unknown fallback {fallback!r}")
+
         self.n_partitions = n_partitions
         self.order = order
         self.mf_type = mf_type
         self.partitioner = partitioner
         self.margin = margin
         self.universe = universe
+        self.fallback = fallback
 
         self._partitions: List[Partition] = []
         self._flrgs: Dict[Tuple[int, ...], FLRG] = {}
+        self._backoff_flrgs: Dict[Tuple[int, ...], FLRG] = {}
         self._fitted = False
         self._lo: float = 0.0
         self._hi: float = 1.0
@@ -184,12 +195,15 @@ class FuzzyTimeSeries:
         fuzz = self._fuzzify_series(series)
 
         self._flrgs = {}
-        for t in range(self.order, len(fuzz)):
-            antecedent = tuple(fuzz[t - self.order : t])
-            consequent = fuzz[t]
-            if antecedent not in self._flrgs:
-                self._flrgs[antecedent] = FLRG(antecedent)
-            self._flrgs[antecedent].add_consequent(consequent)
+        self._backoff_flrgs = {}
+        first_order = 1 if self.fallback == "lower_order" else self.order
+        for order in range(first_order, self.order + 1):
+            rules = self._flrgs if order == self.order else self._backoff_flrgs
+            for t in range(order, len(fuzz)):
+                antecedent = tuple(fuzz[t - order : t])
+                if antecedent not in rules:
+                    rules[antecedent] = FLRG(antecedent)
+                rules[antecedent].add_consequent(fuzz[t])
 
         self._fitted = True
         return self
@@ -231,7 +245,7 @@ class FuzzyTimeSeries:
         return metrics.score(series[self.order :], self.forecast(series))
 
     def get_flrgs(self) -> List[FLRG]:
-        """Return all Fuzzy Logical Rule Groups discovered during fitting."""
+        """Return the fitted rule groups at the configured forecast order."""
         self._check_fitted()
         return list(self._flrgs.values())
 
@@ -270,8 +284,13 @@ class FuzzyTimeSeries:
         """Defuzzify: average center of consequent partitions for a window."""
         antecedent = tuple(fuzz_window[-self.order :])
 
-        if antecedent in self._flrgs:
-            flrg = self._flrgs[antecedent]
+        flrg = self._flrgs.get(antecedent)
+        if flrg is None and self.fallback == "lower_order":
+            for order in range(self.order - 1, 0, -1):
+                flrg = self._backoff_flrgs.get(antecedent[-order:])
+                if flrg is not None:
+                    break
+        if flrg is not None:
             centers = [self._partitions[i].center for i in flrg.consequents]
             return sum(centers) / len(centers)
 
